@@ -28,6 +28,49 @@ enum BrowserTarget {
     }
 }
 
+enum VideoSite: String, CaseIterable {
+    case youtube
+    case instagram
+    case tiktok
+    case facebook
+
+    var displayName: String {
+        switch self {
+        case .youtube: return "YouTube"
+        case .instagram: return "Instagram"
+        case .tiktok: return "TikTok"
+        case .facebook: return "Facebook"
+        }
+    }
+
+    var menuTitle: String {
+        switch self {
+        case .youtube: return "YouTube (Videos & Shorts)"
+        case .instagram: return "Instagram (Reels & Videos)"
+        case .tiktok: return "TikTok"
+        case .facebook: return "Facebook (Reels & Videos)"
+        }
+    }
+
+    var defaultsKey: String {
+        switch self {
+        case .youtube: return "LoopBreakerTrackYouTube"
+        case .instagram: return "LoopBreakerTrackInstagram"
+        case .tiktok: return "LoopBreakerTrackTikTok"
+        case .facebook: return "LoopBreakerTrackFacebook"
+        }
+    }
+
+    var urlPatterns: [String] {
+        switch self {
+        case .youtube: return ["youtube.com/", "youtu.be/"]
+        case .instagram: return ["instagram.com/"]
+        case .tiktok: return ["tiktok.com/"]
+        case .facebook: return ["facebook.com/", "fb.watch/"]
+        }
+    }
+}
+
 enum BrowserCheckStatus: Equatable {
     case ready
     case notRunning
@@ -89,7 +132,7 @@ class SetupAssistantWindowController: NSWindowController {
         let width = contentView.bounds.width
         let height = contentView.bounds.height
 
-        let titleLabel = NSTextField(labelWithString: "Enable YouTube Monitoring in \(browser.shortName)")
+        let titleLabel = NSTextField(labelWithString: "Enable Video Monitoring in \(browser.shortName)")
         titleLabel.font = NSFont.systemFont(ofSize: 16, weight: .bold)
         titleLabel.frame = NSRect(x: 20, y: height - 42, width: width - 40, height: 24)
         contentView.addSubview(titleLabel)
@@ -132,7 +175,7 @@ class SetupAssistantWindowController: NSWindowController {
         switch browser {
         case .chrome:
             return """
-            Google Chrome requires a one-time menu toggle before LoopBreaker can detect or pause YouTube videos:
+            Google Chrome requires a one-time menu toggle before LoopBreaker can detect or pause YouTube, Instagram, TikTok, and Facebook videos:
 
             1. Click "Open Chrome" below.
             2. In Chrome's top menu bar, click:
@@ -141,7 +184,7 @@ class SetupAssistantWindowController: NSWindowController {
             """
         case .safari:
             return """
-            Safari requires a one-time Developer setting before LoopBreaker can detect or pause YouTube videos:
+            Safari requires a one-time Developer setting before LoopBreaker can detect or pause YouTube, Instagram, TikTok, and Facebook videos:
 
             1. Click "Open Safari" below and open Safari → Settings → Advanced.
             2. Check "Show features for web developers".
@@ -187,9 +230,9 @@ class SetupAssistantWindowController: NSWindowController {
         switch status {
         case .ready:
             stopAutoCheck()
-            statusLabel.stringValue = "✓ Connected! YouTube monitoring in \(browser.shortName) is active."
+            statusLabel.stringValue = "✓ Connected! Video monitoring in \(browser.shortName) is active."
             statusLabel.textColor = .systemGreen
-            instructionsLabel.stringValue = "Everything is set up properly. LoopBreaker can now track and auto-pause YouTube videos in \(browser.displayName)."
+            instructionsLabel.stringValue = "Everything is set up properly. LoopBreaker can now track and auto-pause YouTube, Instagram Reels, TikTok, and Facebook videos in \(browser.displayName)."
             settingsButton.isHidden = true
             checkButton.isHidden = true
             closeButton.title = "Done"
@@ -287,6 +330,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     private var setLimitMenuItem: NSMenuItem!
     private var chromeMenuItem: NSMenuItem!
     private var safariMenuItem: NSMenuItem!
+    private var siteMenuItems: [VideoSite: NSMenuItem] = [:]
 
     private var uiTimer: Timer?
     private var pollTimer: Timer?
@@ -319,14 +363,29 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         }
     }
 
-    private var monitorChromeYouTube: Bool {
+    private var monitorChrome: Bool {
         get { UserDefaults.standard.bool(forKey: monitorChromeKey) }
         set { UserDefaults.standard.set(newValue, forKey: monitorChromeKey) }
     }
 
-    private var monitorSafariYouTube: Bool {
+    private var monitorSafari: Bool {
         get { UserDefaults.standard.bool(forKey: monitorSafariKey) }
         set { UserDefaults.standard.set(newValue, forKey: monitorSafariKey) }
+    }
+
+    private func isSiteEnabled(_ site: VideoSite) -> Bool {
+        if UserDefaults.standard.object(forKey: site.defaultsKey) == nil {
+            return true
+        }
+        return UserDefaults.standard.bool(forKey: site.defaultsKey)
+    }
+
+    private func setSiteEnabled(_ site: VideoSite, enabled: Bool) {
+        UserDefaults.standard.set(enabled, forKey: site.defaultsKey)
+    }
+
+    private func enabledSites() -> [VideoSite] {
+        return VideoSite.allCases.filter { isSiteEnabled($0) }
     }
 
     private var limitSeconds: Int {
@@ -392,7 +451,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     // MARK: - Full-Screen Overlay Notification
 
     private func showOverlay(message: String) {
-        // Pause VLC and monitored YouTube tabs asynchronously off the main thread
+        // Pause VLC and monitored browser video tabs asynchronously off the main thread
         pauseAllMediaAsync()
 
         // Avoid stacking duplicate overlays if already visible
@@ -528,15 +587,28 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
 
         menu.addItem(NSMenuItem.separator())
 
-        chromeMenuItem = NSMenuItem(title: "Monitor YouTube in Chrome", action: #selector(toggleChromeYouTube), keyEquivalent: "")
+        chromeMenuItem = NSMenuItem(title: "Monitor Videos in Chrome", action: #selector(toggleChromeMonitoring), keyEquivalent: "")
         chromeMenuItem.target = self
-        chromeMenuItem.state = monitorChromeYouTube ? .on : .off
+        chromeMenuItem.state = monitorChrome ? .on : .off
         menu.addItem(chromeMenuItem)
 
-        safariMenuItem = NSMenuItem(title: "Monitor YouTube in Safari", action: #selector(toggleSafariYouTube), keyEquivalent: "")
+        safariMenuItem = NSMenuItem(title: "Monitor Videos in Safari", action: #selector(toggleSafariMonitoring), keyEquivalent: "")
         safariMenuItem.target = self
-        safariMenuItem.state = monitorSafariYouTube ? .on : .off
+        safariMenuItem.state = monitorSafari ? .on : .off
         menu.addItem(safariMenuItem)
+
+        let sitesParentItem = NSMenuItem(title: "Tracked Sites", action: nil, keyEquivalent: "")
+        let sitesSubmenu = NSMenu(title: "Tracked Sites")
+        for site in VideoSite.allCases {
+            let item = NSMenuItem(title: site.menuTitle, action: #selector(toggleTrackedSite(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = site.rawValue
+            item.state = isSiteEnabled(site) ? .on : .off
+            sitesSubmenu.addItem(item)
+            siteMenuItems[site] = item
+        }
+        sitesParentItem.submenu = sitesSubmenu
+        menu.addItem(sitesParentItem)
 
         menu.addItem(NSMenuItem.separator())
 
@@ -560,8 +632,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         let limitText = "\(limitMinutes):00"
 
         setLimitMenuItem.title = "Set Time Limit... (\(limitMinutes) min)"
-        chromeMenuItem.state = monitorChromeYouTube ? .on : .off
-        safariMenuItem.state = monitorSafariYouTube ? .on : .off
+        chromeMenuItem.state = monitorChrome ? .on : .off
+        safariMenuItem.state = monitorSafari ? .on : .off
+        for site in VideoSite.allCases {
+            siteMenuItems[site]?.state = isSiteEnabled(site) ? .on : .off
+        }
 
         if limitReached {
             statusItem.button?.title = "⚠️ Reset Timer"
@@ -618,6 +693,20 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
             return (nil, num, msg)
         }
         return (result, nil, nil)
+    }
+
+    // Builds an AppleScript snippet that maps URL variable `u` to `siteName` (or "") for enabled sites
+    private func appleScriptSiteMatcher(for sites: [VideoSite]) -> String {
+        guard !sites.isEmpty else { return "set siteName to \"\"" }
+        var lines: [String] = ["set siteName to \"\""]
+        for (idx, site) in sites.enumerated() {
+            let conditions = site.urlPatterns.map { "u contains \"\($0)\"" }.joined(separator: " or ")
+            let prefix = (idx == 0) ? "if" : "else if"
+            lines.append("\(prefix) \(conditions) then")
+            lines.append("    set siteName to \"\(site.displayName)\"")
+        }
+        lines.append("end if")
+        return lines.joined(separator: "\n")
     }
 
     // MARK: - Browser Verification & Setup Assistant
@@ -753,47 +842,63 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         _ = runAppleScript(script)
     }
 
-    private func checkChromeYouTubePlaying() -> (playing: Bool, setupStatus: BrowserCheckStatus?) {
+    private let jsCheckPlaying = "Array.from(document.querySelectorAll('video')).some(v => !v.paused && !v.ended && v.readyState > 2)"
+    private let jsPauseAll = "document.querySelectorAll('video').forEach(v => { try { v.pause(); } catch(e) {} })"
+
+    private func checkChromePlaying(sites: [VideoSite]) -> (siteName: String?, setupStatus: BrowserCheckStatus?) {
+        guard !sites.isEmpty else { return (nil, nil) }
+        let matcher = appleScriptSiteMatcher(for: sites)
+
         let script = """
         with timeout of 2 seconds
             tell application "Google Chrome"
-                if (count of windows) is 0 then return "FALSE"
+                if (count of windows) is 0 then return "NONE"
                 set allURLs to URL of tabs of windows
                 repeat with wIdx from 1 to count of allURLs
                     set winURLs to item wIdx of allURLs
                     repeat with tIdx from 1 to count of winURLs
                         set u to item tIdx of winURLs
-                        if u is not missing value and (u contains "youtube.com/" or u contains "youtu.be/") then
-                            set targetTab to tab tIdx of window wIdx
-                            if loading of targetTab is false then
-                                try
-                                    set isPlaying to execute targetTab javascript "Array.from(document.querySelectorAll('video')).some(v => !v.paused && !v.ended && v.readyState > 2)"
-                                    if isPlaying is true then return "TRUE"
-                                on error errMsg number errNum
-                                    if errMsg contains "Apple Events" or errMsg contains "turned off" then
-                                        return "JS_DISABLED"
-                                    end if
-                                end try
+                        if u is not missing value then
+                            \(matcher)
+                            if siteName is not "" then
+                                set targetTab to tab tIdx of window wIdx
+                                if loading of targetTab is false then
+                                    try
+                                        set isPlaying to execute targetTab javascript "\(jsCheckPlaying)"
+                                        if isPlaying is true then return "PLAYING:" & siteName
+                                    on error errMsg number errNum
+                                        if errMsg contains "Apple Events" or errMsg contains "turned off" then
+                                            return "JS_DISABLED"
+                                        end if
+                                    end try
+                                end if
                             end if
                         end if
                     end repeat
                 end repeat
-                return "FALSE"
+                return "NONE"
             end tell
         end timeout
         """
         let res = runAppleScript(script)
         if res.errorNumber == -1743 {
-            return (false, .automationDenied)
+            return (nil, .automationDenied)
         }
         if let str = res.descriptor?.stringValue {
-            if str == "TRUE" { return (true, nil) }
-            if str == "JS_DISABLED" { return (false, .jsFromAppleEventsDisabled) }
+            if str.hasPrefix("PLAYING:") {
+                return (String(str.dropFirst("PLAYING:".count)), nil)
+            }
+            if str == "JS_DISABLED" {
+                return (nil, .jsFromAppleEventsDisabled)
+            }
         }
-        return (false, nil)
+        return (nil, nil)
     }
 
-    private func pauseChromeYouTube() {
+    private func pauseChrome(sites: [VideoSite]) {
+        guard !sites.isEmpty else { return }
+        let matcher = appleScriptSiteMatcher(for: sites)
+
         let script = """
         with timeout of 2 seconds
             tell application "Google Chrome"
@@ -804,10 +909,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
                     repeat with tIdx from 1 to count of winURLs
                         try
                             set u to item tIdx of winURLs
-                            if u is not missing value and (u contains "youtube.com/" or u contains "youtu.be/") then
-                                set targetTab to tab tIdx of window wIdx
-                                if loading of targetTab is false then
-                                    execute targetTab javascript "document.querySelectorAll('video').forEach(v => v.pause())"
+                            if u is not missing value then
+                                \(matcher)
+                                if siteName is not "" then
+                                    set targetTab to tab tIdx of window wIdx
+                                    if loading of targetTab is false then
+                                        execute targetTab javascript "\(jsPauseAll)"
+                                    end if
                                 end if
                             end if
                         end try
@@ -819,45 +927,58 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         _ = runAppleScript(script)
     }
 
-    private func checkSafariYouTubePlaying() -> (playing: Bool, setupStatus: BrowserCheckStatus?) {
+    private func checkSafariPlaying(sites: [VideoSite]) -> (siteName: String?, setupStatus: BrowserCheckStatus?) {
+        guard !sites.isEmpty else { return (nil, nil) }
+        let matcher = appleScriptSiteMatcher(for: sites)
+
         let script = """
         with timeout of 2 seconds
             tell application "Safari"
-                if (count of windows) is 0 then return "FALSE"
+                if (count of windows) is 0 then return "NONE"
                 set allURLs to URL of tabs of windows
                 repeat with wIdx from 1 to count of allURLs
                     set winURLs to item wIdx of allURLs
                     repeat with tIdx from 1 to count of winURLs
                         set u to item tIdx of winURLs
-                        if u is not missing value and (u contains "youtube.com/" or u contains "youtu.be/") then
-                            set targetTab to tab tIdx of window wIdx
-                            try
-                                set isPlaying to do JavaScript "Array.from(document.querySelectorAll('video')).some(v => !v.paused && !v.ended && v.readyState > 2)" in targetTab
-                                if isPlaying is true then return "TRUE"
-                            on error errMsg number errNum
-                                if errMsg contains "Apple Events" or errMsg contains "Develop" then
-                                    return "JS_DISABLED"
-                                end if
-                            end try
+                        if u is not missing value then
+                            \(matcher)
+                            if siteName is not "" then
+                                set targetTab to tab tIdx of window wIdx
+                                try
+                                    set isPlaying to do JavaScript "\(jsCheckPlaying)" in targetTab
+                                    if isPlaying is true then return "PLAYING:" & siteName
+                                on error errMsg number errNum
+                                    if errMsg contains "Apple Events" or errMsg contains "Develop" then
+                                        return "JS_DISABLED"
+                                    end if
+                                end try
+                            end if
                         end if
                     end repeat
                 end repeat
-                return "FALSE"
+                return "NONE"
             end tell
         end timeout
         """
         let res = runAppleScript(script)
         if res.errorNumber == -1743 {
-            return (false, .automationDenied)
+            return (nil, .automationDenied)
         }
         if let str = res.descriptor?.stringValue {
-            if str == "TRUE" { return (true, nil) }
-            if str == "JS_DISABLED" { return (false, .jsFromAppleEventsDisabled) }
+            if str.hasPrefix("PLAYING:") {
+                return (String(str.dropFirst("PLAYING:".count)), nil)
+            }
+            if str == "JS_DISABLED" {
+                return (nil, .jsFromAppleEventsDisabled)
+            }
         }
-        return (false, nil)
+        return (nil, nil)
     }
 
-    private func pauseSafariYouTube() {
+    private func pauseSafari(sites: [VideoSite]) {
+        guard !sites.isEmpty else { return }
+        let matcher = appleScriptSiteMatcher(for: sites)
+
         let script = """
         with timeout of 2 seconds
             tell application "Safari"
@@ -868,9 +989,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
                     repeat with tIdx from 1 to count of winURLs
                         try
                             set u to item tIdx of winURLs
-                            if u is not missing value and (u contains "youtube.com/" or u contains "youtu.be/") then
-                                set targetTab to tab tIdx of window wIdx
-                                do JavaScript "document.querySelectorAll('video').forEach(v => v.pause())" in targetTab
+                            if u is not missing value then
+                                \(matcher)
+                                if siteName is not "" then
+                                    set targetTab to tab tIdx of window wIdx
+                                    do JavaScript "\(jsPauseAll)" in targetTab
+                                end if
                             end if
                         end try
                     end repeat
@@ -883,15 +1007,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
 
     private func pauseAllMediaAsync() {
         let running = runningBundleIDs()
+        let activeSites = enabledSites()
         let shouldPauseVLC = running.contains("org.videolan.vlc")
-        let shouldPauseChrome = monitorChromeYouTube && running.contains("com.google.Chrome")
-        let shouldPauseSafari = monitorSafariYouTube && running.contains("com.apple.Safari")
+        let shouldPauseChrome = monitorChrome && !activeSites.isEmpty && running.contains("com.google.Chrome")
+        let shouldPauseSafari = monitorSafari && !activeSites.isEmpty && running.contains("com.apple.Safari")
 
         mediaQueue.async { [weak self] in
             guard let self = self else { return }
             if shouldPauseVLC { self.pauseVLC() }
-            if shouldPauseChrome { self.pauseChromeYouTube() }
-            if shouldPauseSafari { self.pauseSafariYouTube() }
+            if shouldPauseChrome { self.pauseChrome(sites: activeSites) }
+            if shouldPauseSafari { self.pauseSafari(sites: activeSites) }
         }
     }
 
@@ -899,9 +1024,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         guard !isPolling else { return }
 
         let running = runningBundleIDs()
+        let activeSites = enabledSites()
         let checkVLC = running.contains("org.videolan.vlc")
-        let checkChrome = monitorChromeYouTube && running.contains("com.google.Chrome")
-        let checkSafari = monitorSafariYouTube && running.contains("com.apple.Safari")
+        let checkChrome = monitorChrome && !activeSites.isEmpty && running.contains("com.google.Chrome")
+        let checkSafari = monitorSafari && !activeSites.isEmpty && running.contains("com.apple.Safari")
 
         if !checkVLC && !checkChrome && !checkSafari {
             currentActiveSource = nil
@@ -921,18 +1047,18 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
             }
 
             if source == nil && checkChrome {
-                let res = self.checkChromeYouTubePlaying()
-                if res.playing {
-                    source = "YouTube (Chrome)"
+                let res = self.checkChromePlaying(sites: activeSites)
+                if let siteName = res.siteName {
+                    source = "\(siteName) (Chrome)"
                 } else if let issue = res.setupStatus {
                     chromeIssue = issue
                 }
             }
 
             if source == nil && checkSafari {
-                let res = self.checkSafariYouTubePlaying()
-                if res.playing {
-                    source = "YouTube (Safari)"
+                let res = self.checkSafariPlaying(sites: activeSites)
+                if let siteName = res.siteName {
+                    source = "\(siteName) (Safari)"
                 } else if let issue = res.setupStatus {
                     safariIssue = issue
                 }
@@ -988,11 +1114,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
 
     // MARK: - Actions
 
-    @objc private func toggleChromeYouTube() {
-        monitorChromeYouTube.toggle()
+    @objc private func toggleChromeMonitoring() {
+        monitorChrome.toggle()
         updateMenuBarTitle(activeSource: currentActiveSource)
 
-        if monitorChromeYouTube {
+        if monitorChrome {
             promptedChromeSetupThisSession = false
             verifyBrowserAccess(for: .chrome) { [weak self] status in
                 DispatchQueue.main.async {
@@ -1008,11 +1134,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         }
     }
 
-    @objc private func toggleSafariYouTube() {
-        monitorSafariYouTube.toggle()
+    @objc private func toggleSafariMonitoring() {
+        monitorSafari.toggle()
         updateMenuBarTitle(activeSource: currentActiveSource)
 
-        if monitorSafariYouTube {
+        if monitorSafari {
             promptedSafariSetupThisSession = false
             verifyBrowserAccess(for: .safari) { [weak self] status in
                 DispatchQueue.main.async {
@@ -1026,6 +1152,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
                 }
             }
         }
+    }
+
+    @objc private func toggleTrackedSite(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let site = VideoSite(rawValue: raw) else { return }
+        let nextState = !isSiteEnabled(site)
+        setSiteEnabled(site, enabled: nextState)
+        updateMenuBarTitle(activeSource: currentActiveSource)
+        pollPlaybackState()
     }
 
     @objc private func promptForTimeLimit() {
