@@ -1,10 +1,10 @@
-# VLC Interrupter
+# LoopBreaker
 
-**VLC Interrupter** is a lightweight, native macOS menu bar app that helps you stay focused by limiting how long you watch videos in VLC—and optionally YouTube in Chrome or Safari—before getting back to work.
+**LoopBreaker** is a lightweight, native macOS menu bar app that helps you stay focused by limiting how long you watch videos in VLC—and optionally YouTube in Chrome or Safari—before getting back to work.
 
 ## Purpose
 
-It is easy to take a quick video break while waiting on builds or AI coding agents and accidentally lose track of time. VLC Interrupter acts as a deliberate checkpoint:
+It is easy to take a quick video break while waiting on builds or AI coding agents and accidentally lose track of time. LoopBreaker acts as a deliberate checkpoint:
 
 1. It tracks only **active playback time** in VLC (and optionally YouTube tabs in Chrome/Safari). Pausing or closing the player pauses the countdown without resetting it.
 2. When your watch limit is reached (default: **5 minutes**), it **automatically pauses playback**, greys out your entire screen—even over full-screen video—and displays a centered **"Go back to work"** alert.
@@ -32,16 +32,16 @@ From the project folder:
 ```bash
 chmod +x build.sh
 ./build.sh
-rm -rf "/Applications/VLC Interrupter.app"
-cp -R "VLC Interrupter.app" "/Applications/"
-open "/Applications/VLC Interrupter.app"
+rm -rf "/Applications/LoopBreaker.app"
+cp -R "LoopBreaker.app" "/Applications/"
+open "/Applications/LoopBreaker.app"
 ```
 
 ## Permissions & Browser Setup
 
 * **Automation:** macOS will ask for permission to control **VLC** (and **Google Chrome** / **Safari** if you enable YouTube monitoring).
 * **Notifications:** Used as a secondary system notification alongside the full-screen overlay.
-* **Google Chrome & Safari (YouTube monitoring):** Both browsers require enabling **Allow JavaScript from Apple Events** once for security reasons. When you toggle Chrome or Safari monitoring on, VLC Interrupter automatically checks the setting and opens a guided Setup Assistant if it is turned off.
+* **Google Chrome & Safari (YouTube monitoring):** Both browsers require enabling **Allow JavaScript from Apple Events** once for security reasons. When you toggle Chrome or Safari monitoring on, LoopBreaker automatically checks the setting and opens a guided Setup Assistant if it is turned off.
 
 ## Menu Bar Controls
 
@@ -51,4 +51,4 @@ open "/Applications/VLC Interrupter.app"
 | **Set Time Limit...** | `⌘T` | Sets a custom watch limit in whole minutes (default: `5`) |
 | **Monitor YouTube in Chrome** | — | Toggles tracking and auto-pausing YouTube tabs in Google Chrome |
 | **Monitor YouTube in Safari** | — | Toggles tracking and auto-pausing YouTube tabs in Safari |
-| **Quit VLC Interrupter** | `⌘Q` | Exits the menu bar app |
+| **Quit LoopBreaker** | `⌘Q` | Exits the menu bar app |

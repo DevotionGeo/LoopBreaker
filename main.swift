@@ -132,7 +132,7 @@ class SetupAssistantWindowController: NSWindowController {
         switch browser {
         case .chrome:
             return """
-            Google Chrome requires a one-time menu toggle before VLC Interrupter can detect or pause YouTube videos:
+            Google Chrome requires a one-time menu toggle before LoopBreaker can detect or pause YouTube videos:
 
             1. Click "Open Chrome" below.
             2. In Chrome's top menu bar, click:
@@ -141,7 +141,7 @@ class SetupAssistantWindowController: NSWindowController {
             """
         case .safari:
             return """
-            Safari requires a one-time Developer setting before VLC Interrupter can detect or pause YouTube videos:
+            Safari requires a one-time Developer setting before LoopBreaker can detect or pause YouTube videos:
 
             1. Click "Open Safari" below and open Safari → Settings → Advanced.
             2. Check "Show features for web developers".
@@ -189,7 +189,7 @@ class SetupAssistantWindowController: NSWindowController {
             stopAutoCheck()
             statusLabel.stringValue = "✓ Connected! YouTube monitoring in \(browser.shortName) is active."
             statusLabel.textColor = .systemGreen
-            instructionsLabel.stringValue = "Everything is set up properly. VLC Interrupter can now track and auto-pause YouTube videos in \(browser.displayName)."
+            instructionsLabel.stringValue = "Everything is set up properly. LoopBreaker can now track and auto-pause YouTube videos in \(browser.displayName)."
             settingsButton.isHidden = true
             checkButton.isHidden = true
             closeButton.title = "Done"
@@ -207,10 +207,10 @@ class SetupAssistantWindowController: NSWindowController {
             statusLabel.stringValue = "Action needed: macOS Automation permission denied"
             statusLabel.textColor = .systemRed
             instructionsLabel.stringValue = """
-            macOS blocked VLC Interrupter from communicating with \(browser.displayName).
+            macOS blocked LoopBreaker from communicating with \(browser.displayName).
 
             1. Click "Automation Settings" below.
-            2. Expand "VLC Interrupter" and enable \(browser.displayName).
+            2. Expand "LoopBreaker" and enable \(browser.displayName).
             3. Click "Check Now" to verify.
             """
             settingsButton.isHidden = false
@@ -233,7 +233,7 @@ class SetupAssistantWindowController: NSWindowController {
             statusLabel.stringValue = "Waiting: Open any webpage (e.g. YouTube) in \(browser.shortName)"
             statusLabel.textColor = .systemOrange
             instructionsLabel.stringValue = """
-            Open any normal webpage (such as youtube.com) in \(browser.displayName) so VLC Interrupter can verify JavaScript access.
+            Open any normal webpage (such as youtube.com) in \(browser.displayName) so LoopBreaker can verify JavaScript access.
 
             Make sure \(browser == .chrome ? "View → Developer → Allow JavaScript from Apple Events" : "Develop → Allow JavaScript from Apple Events") is checked.
             """
@@ -280,7 +280,7 @@ class SetupAssistantWindowController: NSWindowController {
 }
 
 class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
-    private let logger = OSLog(subsystem: "com.local.vlcinterrupter", category: "monitor")
+    private let logger = OSLog(subsystem: "com.local.loopbreaker", category: "monitor")
 
     private var statusItem: NSStatusItem!
     private var statusMenuItem: NSMenuItem!
@@ -295,16 +295,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     private var setupAssistant: SetupAssistantWindowController?
 
     // Dedicated serial background queue so AppleScript NEVER blocks the main UI thread
-    private let mediaQueue = DispatchQueue(label: "com.local.vlcinterrupter.media", qos: .utility)
+    private let mediaQueue = DispatchQueue(label: "com.local.loopbreaker.media", qos: .utility)
     private var isPolling = false
     private var currentActiveSource: String? = nil
     private var lastErrorMessage: String? = nil
     private var promptedChromeSetupThisSession = false
     private var promptedSafariSetupThisSession = false
 
-    private let limitMinutesKey = "VLCInterrupterLimitMinutes"
-    private let monitorChromeKey = "VLCInterrupterMonitorChrome"
-    private let monitorSafariKey = "VLCInterrupterMonitorSafari"
+    private let limitMinutesKey = "LoopBreakerLimitMinutes"
+    private let monitorChromeKey = "LoopBreakerMonitorChrome"
+    private let monitorSafariKey = "LoopBreakerMonitorSafari"
     private let defaultLimitMinutes = 5
     private let nagIntervalSeconds = 30   // Repeat reminder if user resumes playback without resetting
 
@@ -540,7 +540,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
 
         menu.addItem(NSMenuItem.separator())
 
-        let quitItem = NSMenuItem(title: "Quit VLC Interrupter", action: #selector(quitApp), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: "Quit LoopBreaker", action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
 

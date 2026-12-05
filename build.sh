@@ -1,8 +1,8 @@
 #!/bin/bash
 set -e
 
-APP_NAME="VLC Interrupter"
-EXEC_NAME="VLCInterrupter"
+APP_NAME="LoopBreaker"
+EXEC_NAME="LoopBreaker"
 BUNDLE="${APP_NAME}.app"
 
 rm -rf "$BUNDLE"
@@ -23,11 +23,11 @@ cat > "${BUNDLE}/Contents/Info.plist" <<EOF
     <key>CFBundleDisplayName</key>
     <string>${APP_NAME}</string>
     <key>CFBundleIdentifier</key>
-    <string>com.local.vlcinterrupter</string>
+    <string>com.local.loopbreaker</string>
     <key>CFBundleVersion</key>
-    <string>1.6</string>
+    <string>1.2.0</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.6</string>
+    <string>1.2.0</string>
     <key>CFBundleExecutable</key>
     <string>${EXEC_NAME}</string>
     <key>CFBundlePackageType</key>
@@ -37,7 +37,7 @@ cat > "${BUNDLE}/Contents/Info.plist" <<EOF
     <key>NSAppSleepDisabled</key>
     <true/>
     <key>NSAppleEventsUsageDescription</key>
-    <string>VLC Interrupter needs permission to check playback state and pause videos in VLC, Chrome, and Safari.</string>
+    <string>LoopBreaker needs permission to check playback state and pause videos in VLC, Chrome, and Safari.</string>
 </dict>
 </plist>
 EOF
