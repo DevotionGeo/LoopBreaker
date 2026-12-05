@@ -25,17 +25,19 @@ cat > "${BUNDLE}/Contents/Info.plist" <<EOF
     <key>CFBundleIdentifier</key>
     <string>com.local.vlcinterrupter</string>
     <key>CFBundleVersion</key>
-    <string>1.3</string>
+    <string>1.6</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.3</string>
+    <string>1.6</string>
     <key>CFBundleExecutable</key>
     <string>${EXEC_NAME}</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>LSUIElement</key>
     <true/>
+    <key>NSAppSleepDisabled</key>
+    <true/>
     <key>NSAppleEventsUsageDescription</key>
-    <string>VLC Interrupter needs permission to check playback state and pause VLC.</string>
+    <string>VLC Interrupter needs permission to check playback state and pause videos in VLC, Chrome, and Safari.</string>
 </dict>
 </plist>
 EOF

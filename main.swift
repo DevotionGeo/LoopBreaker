@@ -1,5 +1,41 @@
 import Cocoa
 import UserNotifications
+import os.log
+
+enum BrowserTarget {
+    case chrome
+    case safari
+
+    var displayName: String {
+        switch self {
+        case .chrome: return "Google Chrome"
+        case .safari: return "Safari"
+        }
+    }
+
+    var shortName: String {
+        switch self {
+        case .chrome: return "Chrome"
+        case .safari: return "Safari"
+        }
+    }
+
+    var bundleIdentifier: String {
+        switch self {
+        case .chrome: return "com.google.Chrome"
+        case .safari: return "com.apple.Safari"
+        }
+    }
+}
+
+enum BrowserCheckStatus: Equatable {
+    case ready
+    case notRunning
+    case noWebTab
+    case automationDenied
+    case jsFromAppleEventsDisabled
+    case otherError(String)
+}
 
 class OverlayPanel: NSPanel {
     var onDismiss: (() -> Void)?
@@ -12,16 +48,265 @@ class OverlayPanel: NSPanel {
     }
 }
 
+class SetupAssistantWindowController: NSWindowController {
+    private let browser: BrowserTarget
+    private let verifyHandler: (@escaping (BrowserCheckStatus) -> Void) -> Void
+    private var pollTimer: Timer?
+
+    private var statusLabel: NSTextField!
+    private var instructionsLabel: NSTextField!
+    private var primaryButton: NSButton!
+    private var settingsButton: NSButton!
+    private var checkButton: NSButton!
+    private var closeButton: NSButton!
+
+    init(browser: BrowserTarget, verifyHandler: @escaping (@escaping (BrowserCheckStatus) -> Void) -> Void) {
+        self.browser = browser
+        self.verifyHandler = verifyHandler
+
+        let panel = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 470, height: 270),
+            styleMask: [.titled, .closable, .utilityWindow, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.title = "\(browser.displayName) Setup"
+        panel.level = .floating
+        panel.isReleasedWhenClosed = false
+        panel.hidesOnDeactivate = false
+        panel.center()
+
+        super.init(window: panel)
+        buildUI()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func buildUI() {
+        guard let contentView = window?.contentView else { return }
+        let width = contentView.bounds.width
+        let height = contentView.bounds.height
+
+        let titleLabel = NSTextField(labelWithString: "Enable YouTube Monitoring in \(browser.shortName)")
+        titleLabel.font = NSFont.systemFont(ofSize: 16, weight: .bold)
+        titleLabel.frame = NSRect(x: 20, y: height - 42, width: width - 40, height: 24)
+        contentView.addSubview(titleLabel)
+
+        statusLabel = NSTextField(labelWithString: "Checking \(browser.shortName)...")
+        statusLabel.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        statusLabel.textColor = .systemOrange
+        statusLabel.frame = NSRect(x: 20, y: height - 68, width: width - 40, height: 20)
+        contentView.addSubview(statusLabel)
+
+        instructionsLabel = NSTextField(wrappingLabelWithString: defaultInstructions())
+        instructionsLabel.font = NSFont.systemFont(ofSize: 13)
+        instructionsLabel.textColor = .labelColor
+        instructionsLabel.frame = NSRect(x: 20, y: 66, width: width - 40, height: 122)
+        contentView.addSubview(instructionsLabel)
+
+        primaryButton = NSButton(title: "Open \(browser.shortName)", target: self, action: #selector(openBrowser))
+        primaryButton.bezelStyle = .rounded
+        primaryButton.frame = NSRect(x: 20, y: 18, width: 125, height: 32)
+        contentView.addSubview(primaryButton)
+
+        settingsButton = NSButton(title: "Automation Settings", target: self, action: #selector(openAutomationSettings))
+        settingsButton.bezelStyle = .rounded
+        settingsButton.frame = NSRect(x: 152, y: 18, width: 152, height: 32)
+        settingsButton.isHidden = true
+        contentView.addSubview(settingsButton)
+
+        checkButton = NSButton(title: "Check Now", target: self, action: #selector(runCheck))
+        checkButton.bezelStyle = .rounded
+        checkButton.frame = NSRect(x: width - 196, y: 18, width: 96, height: 32)
+        contentView.addSubview(checkButton)
+
+        closeButton = NSButton(title: "Close", target: self, action: #selector(closeAssistant))
+        closeButton.bezelStyle = .rounded
+        closeButton.frame = NSRect(x: width - 92, y: 18, width: 72, height: 32)
+        contentView.addSubview(closeButton)
+    }
+
+    private func defaultInstructions() -> String {
+        switch browser {
+        case .chrome:
+            return """
+            Google Chrome requires a one-time menu toggle before VLC Interrupter can detect or pause YouTube videos:
+
+            1. Click "Open Chrome" below.
+            2. In Chrome's top menu bar, click:
+               View → Developer → Allow JavaScript from Apple Events
+            3. This window will verify automatically once enabled.
+            """
+        case .safari:
+            return """
+            Safari requires a one-time Developer setting before VLC Interrupter can detect or pause YouTube videos:
+
+            1. Click "Open Safari" below and open Safari → Settings → Advanced.
+            2. Check "Show features for web developers".
+            3. In Safari's top menu bar, click:
+               Develop → Allow JavaScript from Apple Events
+            4. This window will verify automatically once enabled.
+            """
+        }
+    }
+
+    func present(initialStatus: BrowserCheckStatus? = nil) {
+        if let status = initialStatus {
+            apply(status: status)
+        }
+        window?.orderFrontRegardless()
+        startAutoCheck()
+    }
+
+    private func startAutoCheck() {
+        pollTimer?.invalidate()
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+            self?.runCheck()
+        }
+        if let timer = pollTimer {
+            RunLoop.main.add(timer, forMode: .common)
+        }
+    }
+
+    private func stopAutoCheck() {
+        pollTimer?.invalidate()
+        pollTimer = nil
+    }
+
+    @objc private func runCheck() {
+        verifyHandler { [weak self] status in
+            DispatchQueue.main.async {
+                self?.apply(status: status)
+            }
+        }
+    }
+
+    private func apply(status: BrowserCheckStatus) {
+        switch status {
+        case .ready:
+            stopAutoCheck()
+            statusLabel.stringValue = "✓ Connected! YouTube monitoring in \(browser.shortName) is active."
+            statusLabel.textColor = .systemGreen
+            instructionsLabel.stringValue = "Everything is set up properly. VLC Interrupter can now track and auto-pause YouTube videos in \(browser.displayName)."
+            settingsButton.isHidden = true
+            checkButton.isHidden = true
+            closeButton.title = "Done"
+            closeButton.keyEquivalent = "\r"
+
+        case .jsFromAppleEventsDisabled:
+            statusLabel.stringValue = "Action needed: \"Allow JavaScript from Apple Events\" is OFF"
+            statusLabel.textColor = .systemOrange
+            instructionsLabel.stringValue = defaultInstructions()
+            settingsButton.isHidden = true
+            checkButton.isHidden = false
+            closeButton.title = "Close"
+
+        case .automationDenied:
+            statusLabel.stringValue = "Action needed: macOS Automation permission denied"
+            statusLabel.textColor = .systemRed
+            instructionsLabel.stringValue = """
+            macOS blocked VLC Interrupter from communicating with \(browser.displayName).
+
+            1. Click "Automation Settings" below.
+            2. Expand "VLC Interrupter" and enable \(browser.displayName).
+            3. Click "Check Now" to verify.
+            """
+            settingsButton.isHidden = false
+            checkButton.isHidden = false
+            closeButton.title = "Close"
+
+        case .notRunning:
+            statusLabel.stringValue = "Waiting: \(browser.displayName) is not open"
+            statusLabel.textColor = .systemOrange
+            instructionsLabel.stringValue = """
+            Click "Open \(browser.shortName)" below to launch \(browser.displayName) and verify that "Allow JavaScript from Apple Events" is enabled.
+
+            \(browser == .chrome ? "Menu path: View → Developer → Allow JavaScript from Apple Events" : "Menu path: Develop → Allow JavaScript from Apple Events")
+            """
+            settingsButton.isHidden = true
+            checkButton.isHidden = false
+            closeButton.title = "Close"
+
+        case .noWebTab:
+            statusLabel.stringValue = "Waiting: Open any webpage (e.g. YouTube) in \(browser.shortName)"
+            statusLabel.textColor = .systemOrange
+            instructionsLabel.stringValue = """
+            Open any normal webpage (such as youtube.com) in \(browser.displayName) so VLC Interrupter can verify JavaScript access.
+
+            Make sure \(browser == .chrome ? "View → Developer → Allow JavaScript from Apple Events" : "Develop → Allow JavaScript from Apple Events") is checked.
+            """
+            settingsButton.isHidden = true
+            checkButton.isHidden = false
+            closeButton.title = "Close"
+
+        case .otherError(let message):
+            statusLabel.stringValue = "Could not verify \(browser.shortName)"
+            statusLabel.textColor = .systemOrange
+            instructionsLabel.stringValue = """
+            \(defaultInstructions())
+
+            Last error: \(message)
+            """
+            settingsButton.isHidden = true
+            checkButton.isHidden = false
+            closeButton.title = "Close"
+        }
+    }
+
+    @objc private func openBrowser() {
+        if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: browser.bundleIdentifier) {
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            NSWorkspace.shared.openApplication(at: appURL, configuration: config) { [weak self] _, _ in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+                    self?.runCheck()
+                }
+            }
+        }
+    }
+
+    @objc private func openAutomationSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    @objc private func closeAssistant() {
+        stopAutoCheck()
+        close()
+    }
+}
+
 class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+    private let logger = OSLog(subsystem: "com.local.vlcinterrupter", category: "monitor")
+
     private var statusItem: NSStatusItem!
     private var statusMenuItem: NSMenuItem!
     private var setLimitMenuItem: NSMenuItem!
-    private var timer: Timer?
+    private var chromeMenuItem: NSMenuItem!
+    private var safariMenuItem: NSMenuItem!
+
+    private var uiTimer: Timer?
+    private var pollTimer: Timer?
+    private var activityToken: NSObjectProtocol?
     private var overlayPanels: [OverlayPanel] = []
+    private var setupAssistant: SetupAssistantWindowController?
+
+    // Dedicated serial background queue so AppleScript NEVER blocks the main UI thread
+    private let mediaQueue = DispatchQueue(label: "com.local.vlcinterrupter.media", qos: .utility)
+    private var isPolling = false
+    private var currentActiveSource: String? = nil
+    private var lastErrorMessage: String? = nil
+    private var promptedChromeSetupThisSession = false
+    private var promptedSafariSetupThisSession = false
 
     private let limitMinutesKey = "VLCInterrupterLimitMinutes"
+    private let monitorChromeKey = "VLCInterrupterMonitorChrome"
+    private let monitorSafariKey = "VLCInterrupterMonitorSafari"
     private let defaultLimitMinutes = 5
-    private let nagIntervalSeconds = 30   // Repeat reminder if user resumes VLC without resetting
+    private let nagIntervalSeconds = 30   // Repeat reminder if user resumes playback without resetting
 
     private var limitMinutes: Int {
         get {
@@ -34,6 +319,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         }
     }
 
+    private var monitorChromeYouTube: Bool {
+        get { UserDefaults.standard.bool(forKey: monitorChromeKey) }
+        set { UserDefaults.standard.set(newValue, forKey: monitorChromeKey) }
+    }
+
+    private var monitorSafariYouTube: Bool {
+        get { UserDefaults.standard.bool(forKey: monitorSafariKey) }
+        set { UserDefaults.standard.set(newValue, forKey: monitorSafariKey) }
+    }
+
     private var limitSeconds: Int {
         return limitMinutes * 60
     }
@@ -43,9 +338,21 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     private var nagCounter = 0
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Prevent macOS App Nap from throttling the 1-second menu bar countdown
+        activityToken = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiatedAllowingIdleSystemSleep],
+            reason: "Keep menu bar countdown timer updating smoothly every second"
+        )
         setupNotifications()
         setupMenuBar()
         startMonitoring()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if let token = activityToken {
+            ProcessInfo.processInfo.endActivity(token)
+            activityToken = nil
+        }
     }
 
     // MARK: - System Notifications (Backup)
@@ -55,7 +362,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         center.delegate = self
         center.requestAuthorization(options: [.alert, .sound]) { _, error in
             if let error = error {
-                print("Notification permission error: \(error.localizedDescription)")
+                os_log("Notification permission error: %{public}@", log: self.logger, type: .error, error.localizedDescription)
             }
         }
     }
@@ -85,8 +392,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     // MARK: - Full-Screen Overlay Notification
 
     private func showOverlay(message: String) {
-        // Pause VLC immediately when the overlay is triggered
-        pauseVLC()
+        // Pause VLC and monitored YouTube tabs asynchronously off the main thread
+        pauseAllMediaAsync()
 
         // Avoid stacking duplicate overlays if already visible
         if !overlayPanels.isEmpty { return }
@@ -205,7 +512,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
 
         let menu = NSMenu()
 
-        statusMenuItem = NSMenuItem(title: "VLC Paused/Idle (0:00 / \(limitMinutes):00)", action: nil, keyEquivalent: "")
+        statusMenuItem = NSMenuItem(title: "Paused/Idle (0:00 / \(limitMinutes):00)", action: nil, keyEquivalent: "")
         statusMenuItem.isEnabled = false
         menu.addItem(statusMenuItem)
 
@@ -221,15 +528,27 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
 
         menu.addItem(NSMenuItem.separator())
 
+        chromeMenuItem = NSMenuItem(title: "Monitor YouTube in Chrome", action: #selector(toggleChromeYouTube), keyEquivalent: "")
+        chromeMenuItem.target = self
+        chromeMenuItem.state = monitorChromeYouTube ? .on : .off
+        menu.addItem(chromeMenuItem)
+
+        safariMenuItem = NSMenuItem(title: "Monitor YouTube in Safari", action: #selector(toggleSafariYouTube), keyEquivalent: "")
+        safariMenuItem.target = self
+        safariMenuItem.state = monitorSafariYouTube ? .on : .off
+        menu.addItem(safariMenuItem)
+
+        menu.addItem(NSMenuItem.separator())
+
         let quitItem = NSMenuItem(title: "Quit VLC Interrupter", action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
 
         statusItem.menu = menu
-        updateMenuBarTitle(isPlaying: false)
+        updateMenuBarTitle(activeSource: nil)
     }
 
-    private func updateMenuBarTitle(isPlaying: Bool) {
+    private func updateMenuBarTitle(activeSource: String?) {
         let remaining = max(0, limitSeconds - playedSeconds)
         let remMin = remaining / 60
         let remSec = remaining % 60
@@ -241,83 +560,414 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         let limitText = "\(limitMinutes):00"
 
         setLimitMenuItem.title = "Set Time Limit... (\(limitMinutes) min)"
+        chromeMenuItem.state = monitorChromeYouTube ? .on : .off
+        safariMenuItem.state = monitorSafariYouTube ? .on : .off
 
         if limitReached {
-            statusItem.button?.title = "⚠️ Reset VLC"
+            statusItem.button?.title = "⚠️ Reset Timer"
             statusMenuItem.title = "Time's up! Do your work & click Reset."
-        } else if isPlaying {
+        } else if let source = activeSource {
             statusItem.button?.title = "▶︎ \(remainingText)"
-            statusMenuItem.title = "VLC Playing (\(playedText) / \(limitText))"
+            statusMenuItem.title = "\(source) Playing (\(playedText) / \(limitText))"
         } else {
             statusItem.button?.title = "⏸ \(remainingText)"
-            statusMenuItem.title = "VLC Paused/Idle (\(playedText) / \(limitText))"
+            statusMenuItem.title = "Paused/Idle (\(playedText) / \(limitText))"
         }
     }
 
-    // MARK: - VLC Monitoring & Control
+    // MARK: - Media Monitoring & Control (Decoupled 1s UI + 2s Background Polling)
 
     private func startMonitoring() {
-        timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-            self?.tick()
+        // 1-second smooth UI countdown timer on the main thread
+        let uiT = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+            self?.uiTick()
         }
+        uiT.tolerance = 0.05
+        RunLoop.main.add(uiT, forMode: .common)
+        uiTimer = uiT
+
+        // 2-second non-blocking background poll for VLC/Chrome/Safari playback state
+        let pollT = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in
+            self?.pollPlaybackState()
+        }
+        pollT.tolerance = 0.2
+        RunLoop.main.add(pollT, forMode: .common)
+        pollTimer = pollT
+
+        // Run an initial check right away
+        pollPlaybackState()
     }
 
-    private func isVLCRunning() -> Bool {
-        return NSWorkspace.shared.runningApplications.contains {
-            $0.bundleIdentifier == "org.videolan.vlc"
-        }
+    private func runningBundleIDs() -> Set<String> {
+        return Set(NSWorkspace.shared.runningApplications.compactMap { $0.bundleIdentifier })
     }
 
-    private func isVLCPlaying() -> Bool {
-        guard isVLCRunning() else { return false }
-
-        let scriptSource = """
-        tell application "VLC"
-            return playing
-        end tell
-        """
+    private func runAppleScript(_ source: String) -> (descriptor: NSAppleEventDescriptor?, errorNumber: Int?, errorMessage: String?) {
         var error: NSDictionary?
-        if let script = NSAppleScript(source: scriptSource) {
-            let result = script.executeAndReturnError(&error)
-            if error == nil {
-                return result.booleanValue
-            }
+        guard let script = NSAppleScript(source: source) else {
+            return (nil, nil, "Failed to initialize AppleScript")
         }
-        return false
+        let result = script.executeAndReturnError(&error)
+        if let error = error {
+            let num = error[NSAppleScript.errorNumber] as? Int
+            let msg = (error[NSAppleScript.errorMessage] as? String) ?? error.description
+            if msg != lastErrorMessage {
+                lastErrorMessage = msg
+                os_log("AppleScript error (%{public}d): %{public}@", log: logger, type: .info, num ?? 0, msg)
+            }
+            return (nil, num, msg)
+        }
+        return (result, nil, nil)
+    }
+
+    // MARK: - Browser Verification & Setup Assistant
+
+    private func verifyBrowserAccess(for browser: BrowserTarget, completion: @escaping (BrowserCheckStatus) -> Void) {
+        let running = runningBundleIDs().contains(browser.bundleIdentifier)
+        if !running {
+            completion(.notRunning)
+            return
+        }
+
+        mediaQueue.async { [weak self] in
+            guard let self = self else { return }
+
+            let script: String
+            switch browser {
+            case .chrome:
+                script = """
+                with timeout of 2 seconds
+                    tell application "Google Chrome"
+                        if (count of windows) is 0 then return "NO_WINDOWS"
+                        set targetTab to missing value
+                        repeat with w in windows
+                            repeat with t in tabs of w
+                                try
+                                    set u to URL of t
+                                    if u is not missing value and (u starts with "http://" or u starts with "https://") then
+                                        set targetTab to t
+                                        exit repeat
+                                    end if
+                                end try
+                            end repeat
+                            if targetTab is not missing value then exit repeat
+                        end repeat
+                        if targetTab is missing value then
+                            set targetTab to active tab of front window
+                        end if
+                        execute targetTab javascript "1"
+                        return "OK"
+                    end tell
+                end timeout
+                """
+            case .safari:
+                script = """
+                with timeout of 2 seconds
+                    tell application "Safari"
+                        if (count of windows) is 0 then return "NO_WINDOWS"
+                        set targetTab to missing value
+                        repeat with w in windows
+                            repeat with t in tabs of w
+                                try
+                                    set u to URL of t
+                                    if u is not missing value and (u starts with "http://" or u starts with "https://") then
+                                        set targetTab to t
+                                        exit repeat
+                                    end if
+                                end try
+                            end repeat
+                            if targetTab is not missing value then exit repeat
+                        end repeat
+                        if targetTab is missing value then return "NO_WEB_TAB"
+                        do JavaScript "1" in targetTab
+                        return "OK"
+                    end tell
+                end timeout
+                """
+            }
+
+            let res = self.runAppleScript(script)
+            let status = self.classifyBrowserCheck(result: res)
+            completion(status)
+        }
+    }
+
+    private func classifyBrowserCheck(result: (descriptor: NSAppleEventDescriptor?, errorNumber: Int?, errorMessage: String?)) -> BrowserCheckStatus {
+        if let str = result.descriptor?.stringValue {
+            if str == "OK" { return .ready }
+            if str == "NO_WINDOWS" || str == "NO_WEB_TAB" { return .noWebTab }
+        }
+
+        if result.errorNumber == -1743 {
+            return .automationDenied
+        }
+
+        if let msg = result.errorMessage {
+            let lower = msg.lowercased()
+            if lower.contains("apple events") || lower.contains("turned off") || lower.contains("develop") {
+                return .jsFromAppleEventsDisabled
+            }
+            if lower.contains("chrome://") || lower.contains("cannot access") {
+                // Chrome only reaches URL restriction checks if Apple Events JS is already enabled
+                return .ready
+            }
+            return .otherError(msg)
+        }
+
+        return .otherError("Unknown verification error.")
+    }
+
+    private func presentSetupAssistantIfNeeded(for browser: BrowserTarget, status: BrowserCheckStatus) {
+        guard status != .ready else { return }
+        setupAssistant?.close()
+        let assistant = SetupAssistantWindowController(browser: browser) { [weak self] completion in
+            self?.verifyBrowserAccess(for: browser, completion: completion)
+        }
+        setupAssistant = assistant
+        assistant.present(initialStatus: status)
+    }
+
+    // MARK: - Playback Checks & Pause
+
+    private func checkVLCPlaying() -> Bool {
+        let script = """
+        with timeout of 2 seconds
+            tell application "VLC"
+                return playing
+            end tell
+        end timeout
+        """
+        return runAppleScript(script).descriptor?.booleanValue ?? false
     }
 
     private func pauseVLC() {
-        guard isVLCRunning() else { return }
-
-        // In VLC's AppleScript dictionary, `play` toggles play/pause.
-        // Checking `if playing` ensures we only pause and never unpause.
-        let scriptSource = """
-        tell application "VLC"
-            if playing then
-                play
-            end if
-        end tell
+        let script = """
+        with timeout of 2 seconds
+            tell application "VLC"
+                if playing then
+                    play
+                end if
+            end tell
+        end timeout
         """
-        var error: NSDictionary?
-        if let script = NSAppleScript(source: scriptSource) {
-            script.executeAndReturnError(&error)
+        _ = runAppleScript(script)
+    }
+
+    private func checkChromeYouTubePlaying() -> (playing: Bool, setupStatus: BrowserCheckStatus?) {
+        let script = """
+        with timeout of 2 seconds
+            tell application "Google Chrome"
+                if (count of windows) is 0 then return "FALSE"
+                set allURLs to URL of tabs of windows
+                repeat with wIdx from 1 to count of allURLs
+                    set winURLs to item wIdx of allURLs
+                    repeat with tIdx from 1 to count of winURLs
+                        set u to item tIdx of winURLs
+                        if u is not missing value and (u contains "youtube.com/" or u contains "youtu.be/") then
+                            set targetTab to tab tIdx of window wIdx
+                            if loading of targetTab is false then
+                                try
+                                    set isPlaying to execute targetTab javascript "Array.from(document.querySelectorAll('video')).some(v => !v.paused && !v.ended && v.readyState > 2)"
+                                    if isPlaying is true then return "TRUE"
+                                on error errMsg number errNum
+                                    if errMsg contains "Apple Events" or errMsg contains "turned off" then
+                                        return "JS_DISABLED"
+                                    end if
+                                end try
+                            end if
+                        end if
+                    end repeat
+                end repeat
+                return "FALSE"
+            end tell
+        end timeout
+        """
+        let res = runAppleScript(script)
+        if res.errorNumber == -1743 {
+            return (false, .automationDenied)
+        }
+        if let str = res.descriptor?.stringValue {
+            if str == "TRUE" { return (true, nil) }
+            if str == "JS_DISABLED" { return (false, .jsFromAppleEventsDisabled) }
+        }
+        return (false, nil)
+    }
+
+    private func pauseChromeYouTube() {
+        let script = """
+        with timeout of 2 seconds
+            tell application "Google Chrome"
+                if (count of windows) is 0 then return
+                set allURLs to URL of tabs of windows
+                repeat with wIdx from 1 to count of allURLs
+                    set winURLs to item wIdx of allURLs
+                    repeat with tIdx from 1 to count of winURLs
+                        try
+                            set u to item tIdx of winURLs
+                            if u is not missing value and (u contains "youtube.com/" or u contains "youtu.be/") then
+                                set targetTab to tab tIdx of window wIdx
+                                if loading of targetTab is false then
+                                    execute targetTab javascript "document.querySelectorAll('video').forEach(v => v.pause())"
+                                end if
+                            end if
+                        end try
+                    end repeat
+                end repeat
+            end tell
+        end timeout
+        """
+        _ = runAppleScript(script)
+    }
+
+    private func checkSafariYouTubePlaying() -> (playing: Bool, setupStatus: BrowserCheckStatus?) {
+        let script = """
+        with timeout of 2 seconds
+            tell application "Safari"
+                if (count of windows) is 0 then return "FALSE"
+                set allURLs to URL of tabs of windows
+                repeat with wIdx from 1 to count of allURLs
+                    set winURLs to item wIdx of allURLs
+                    repeat with tIdx from 1 to count of winURLs
+                        set u to item tIdx of winURLs
+                        if u is not missing value and (u contains "youtube.com/" or u contains "youtu.be/") then
+                            set targetTab to tab tIdx of window wIdx
+                            try
+                                set isPlaying to do JavaScript "Array.from(document.querySelectorAll('video')).some(v => !v.paused && !v.ended && v.readyState > 2)" in targetTab
+                                if isPlaying is true then return "TRUE"
+                            on error errMsg number errNum
+                                if errMsg contains "Apple Events" or errMsg contains "Develop" then
+                                    return "JS_DISABLED"
+                                end if
+                            end try
+                        end if
+                    end repeat
+                end repeat
+                return "FALSE"
+            end tell
+        end timeout
+        """
+        let res = runAppleScript(script)
+        if res.errorNumber == -1743 {
+            return (false, .automationDenied)
+        }
+        if let str = res.descriptor?.stringValue {
+            if str == "TRUE" { return (true, nil) }
+            if str == "JS_DISABLED" { return (false, .jsFromAppleEventsDisabled) }
+        }
+        return (false, nil)
+    }
+
+    private func pauseSafariYouTube() {
+        let script = """
+        with timeout of 2 seconds
+            tell application "Safari"
+                if (count of windows) is 0 then return
+                set allURLs to URL of tabs of windows
+                repeat with wIdx from 1 to count of allURLs
+                    set winURLs to item wIdx of allURLs
+                    repeat with tIdx from 1 to count of winURLs
+                        try
+                            set u to item tIdx of winURLs
+                            if u is not missing value and (u contains "youtube.com/" or u contains "youtu.be/") then
+                                set targetTab to tab tIdx of window wIdx
+                                do JavaScript "document.querySelectorAll('video').forEach(v => v.pause())" in targetTab
+                            end if
+                        end try
+                    end repeat
+                end repeat
+            end tell
+        end timeout
+        """
+        _ = runAppleScript(script)
+    }
+
+    private func pauseAllMediaAsync() {
+        let running = runningBundleIDs()
+        let shouldPauseVLC = running.contains("org.videolan.vlc")
+        let shouldPauseChrome = monitorChromeYouTube && running.contains("com.google.Chrome")
+        let shouldPauseSafari = monitorSafariYouTube && running.contains("com.apple.Safari")
+
+        mediaQueue.async { [weak self] in
+            guard let self = self else { return }
+            if shouldPauseVLC { self.pauseVLC() }
+            if shouldPauseChrome { self.pauseChromeYouTube() }
+            if shouldPauseSafari { self.pauseSafariYouTube() }
         }
     }
 
-    private func tick() {
-        let playing = isVLCPlaying()
+    private func pollPlaybackState() {
+        guard !isPolling else { return }
+
+        let running = runningBundleIDs()
+        let checkVLC = running.contains("org.videolan.vlc")
+        let checkChrome = monitorChromeYouTube && running.contains("com.google.Chrome")
+        let checkSafari = monitorSafariYouTube && running.contains("com.apple.Safari")
+
+        if !checkVLC && !checkChrome && !checkSafari {
+            currentActiveSource = nil
+            return
+        }
+
+        isPolling = true
+        mediaQueue.async { [weak self] in
+            guard let self = self else { return }
+
+            var source: String? = nil
+            var chromeIssue: BrowserCheckStatus? = nil
+            var safariIssue: BrowserCheckStatus? = nil
+
+            if checkVLC && self.checkVLCPlaying() {
+                source = "VLC"
+            }
+
+            if source == nil && checkChrome {
+                let res = self.checkChromeYouTubePlaying()
+                if res.playing {
+                    source = "YouTube (Chrome)"
+                } else if let issue = res.setupStatus {
+                    chromeIssue = issue
+                }
+            }
+
+            if source == nil && checkSafari {
+                let res = self.checkSafariYouTubePlaying()
+                if res.playing {
+                    source = "YouTube (Safari)"
+                } else if let issue = res.setupStatus {
+                    safariIssue = issue
+                }
+            }
+
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                self.isPolling = false
+                self.currentActiveSource = source
+
+                if let issue = chromeIssue, !self.promptedChromeSetupThisSession {
+                    self.promptedChromeSetupThisSession = true
+                    self.presentSetupAssistantIfNeeded(for: .chrome, status: issue)
+                } else if let issue = safariIssue, !self.promptedSafariSetupThisSession {
+                    self.promptedSafariSetupThisSession = true
+                    self.presentSetupAssistantIfNeeded(for: .safari, status: issue)
+                }
+            }
+        }
+    }
+
+    private func uiTick() {
+        let playing = (currentActiveSource != nil)
 
         if limitReached {
             if playing && overlayPanels.isEmpty {
                 nagCounter += 1
                 if nagCounter >= nagIntervalSeconds {
                     nagCounter = 0
-                    let msg = "VLC has been paused again. Do your work, then click Reset Timer in the menu bar before watching again."
+                    let msg = "Playback has been paused again. Do your work, then click Reset Timer in the menu bar before watching again."
                     showOverlay(message: msg)
                     sendSystemNotification(title: "Go back to work", body: msg)
                 }
             }
-            updateMenuBarTitle(isPlaying: playing)
+            updateMenuBarTitle(activeSource: currentActiveSource)
             return
         }
 
@@ -327,23 +977,63 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
                 limitReached = true
                 nagCounter = 0
                 let unit = limitMinutes == 1 ? "minute" : "minutes"
-                let msg = "Your \(limitMinutes)-\(unit) watch limit has ended and VLC has been paused. Do your work, then click Reset Timer in the menu bar when you're ready again."
+                let msg = "Your \(limitMinutes)-\(unit) watch limit has ended and playback has been paused. Do your work, then click Reset Timer in the menu bar when you're ready again."
                 showOverlay(message: msg)
                 sendSystemNotification(title: "Go back to work", body: msg)
             }
         }
 
-        updateMenuBarTitle(isPlaying: playing)
+        updateMenuBarTitle(activeSource: currentActiveSource)
     }
 
     // MARK: - Actions
+
+    @objc private func toggleChromeYouTube() {
+        monitorChromeYouTube.toggle()
+        updateMenuBarTitle(activeSource: currentActiveSource)
+
+        if monitorChromeYouTube {
+            promptedChromeSetupThisSession = false
+            verifyBrowserAccess(for: .chrome) { [weak self] status in
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    if status != .ready {
+                        self.promptedChromeSetupThisSession = true
+                        self.presentSetupAssistantIfNeeded(for: .chrome, status: status)
+                    } else {
+                        self.pollPlaybackState()
+                    }
+                }
+            }
+        }
+    }
+
+    @objc private func toggleSafariYouTube() {
+        monitorSafariYouTube.toggle()
+        updateMenuBarTitle(activeSource: currentActiveSource)
+
+        if monitorSafariYouTube {
+            promptedSafariSetupThisSession = false
+            verifyBrowserAccess(for: .safari) { [weak self] status in
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    if status != .ready {
+                        self.promptedSafariSetupThisSession = true
+                        self.presentSetupAssistantIfNeeded(for: .safari, status: status)
+                    } else {
+                        self.pollPlaybackState()
+                    }
+                }
+            }
+        }
+    }
 
     @objc private func promptForTimeLimit() {
         dismissOverlay()
         NSApp.activate(ignoringOtherApps: true)
 
         let alert = NSAlert()
-        alert.messageText = "Set VLC Time Limit"
+        alert.messageText = "Set Watch Time Limit"
         alert.informativeText = "Enter the watch limit in minutes (default is 5):"
         alert.alertStyle = .informational
         alert.addButton(withTitle: "Save")
@@ -363,7 +1053,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
                     limitReached = false
                     nagCounter = 0
                 }
-                updateMenuBarTitle(isPlaying: isVLCPlaying())
+                updateMenuBarTitle(activeSource: currentActiveSource)
             } else {
                 let errorAlert = NSAlert()
                 errorAlert.messageText = "Invalid Number"
@@ -380,11 +1070,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         limitReached = false
         nagCounter = 0
         dismissOverlay()
-        updateMenuBarTitle(isPlaying: isVLCPlaying())
+        updateMenuBarTitle(activeSource: currentActiveSource)
     }
 
     @objc private func quitApp() {
         dismissOverlay()
+        setupAssistant?.close()
         NSApplication.shared.terminate(nil)
     }
 }
