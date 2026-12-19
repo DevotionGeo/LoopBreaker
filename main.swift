@@ -324,10 +324,12 @@ class SetupAssistantWindowController: NSWindowController {
 
 class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     private let logger = OSLog(subsystem: "com.local.loopbreaker", category: "monitor")
+    private let aryPlusBundleID = "com.release.arylive"
 
     private var statusItem: NSStatusItem!
     private var statusMenuItem: NSMenuItem!
     private var setLimitMenuItem: NSMenuItem!
+    private var aryPlusMenuItem: NSMenuItem!
     private var chromeMenuItem: NSMenuItem!
     private var safariMenuItem: NSMenuItem!
     private var siteMenuItems: [VideoSite: NSMenuItem] = [:]
@@ -338,7 +340,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     private var overlayPanels: [OverlayPanel] = []
     private var setupAssistant: SetupAssistantWindowController?
 
-    // Dedicated serial background queue so AppleScript NEVER blocks the main UI thread
+    // Dedicated serial background queue so AppleScript/JXA NEVER blocks the main UI thread
     private let mediaQueue = DispatchQueue(label: "com.local.loopbreaker.media", qos: .utility)
     private var isPolling = false
     private var currentActiveSource: String? = nil
@@ -347,6 +349,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     private var promptedSafariSetupThisSession = false
 
     private let limitMinutesKey = "LoopBreakerLimitMinutes"
+    private let monitorARYPlusKey = "LoopBreakerMonitorARYPlus"
     private let monitorChromeKey = "LoopBreakerMonitorChrome"
     private let monitorSafariKey = "LoopBreakerMonitorSafari"
     private let defaultLimitMinutes = 5
@@ -361,6 +364,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
             let clamped = max(1, newValue)
             UserDefaults.standard.set(clamped, forKey: limitMinutesKey)
         }
+    }
+
+    private var monitorARYPlus: Bool {
+        get {
+            if UserDefaults.standard.object(forKey: monitorARYPlusKey) == nil {
+                return true
+            }
+            return UserDefaults.standard.bool(forKey: monitorARYPlusKey)
+        }
+        set { UserDefaults.standard.set(newValue, forKey: monitorARYPlusKey) }
     }
 
     private var monitorChrome: Bool {
@@ -451,7 +464,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     // MARK: - Full-Screen Overlay Notification
 
     private func showOverlay(message: String) {
-        // Pause VLC and monitored browser video tabs asynchronously off the main thread
+        // Pause VLC, ARY PLUS, and monitored browser video tabs asynchronously off the main thread
         pauseAllMediaAsync()
 
         // Avoid stacking duplicate overlays if already visible
@@ -587,6 +600,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
 
         menu.addItem(NSMenuItem.separator())
 
+        aryPlusMenuItem = NSMenuItem(title: "Monitor ARY PLUS App", action: #selector(toggleARYPlusMonitoring), keyEquivalent: "")
+        aryPlusMenuItem.target = self
+        aryPlusMenuItem.state = monitorARYPlus ? .on : .off
+        menu.addItem(aryPlusMenuItem)
+
         chromeMenuItem = NSMenuItem(title: "Monitor Videos in Chrome", action: #selector(toggleChromeMonitoring), keyEquivalent: "")
         chromeMenuItem.target = self
         chromeMenuItem.state = monitorChrome ? .on : .off
@@ -632,6 +650,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         let limitText = "\(limitMinutes):00"
 
         setLimitMenuItem.title = "Set Time Limit... (\(limitMinutes) min)"
+        aryPlusMenuItem.state = monitorARYPlus ? .on : .off
         chromeMenuItem.state = monitorChrome ? .on : .off
         safariMenuItem.state = monitorSafari ? .on : .off
         for site in VideoSite.allCases {
@@ -661,7 +680,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         RunLoop.main.add(uiT, forMode: .common)
         uiTimer = uiT
 
-        // 2-second non-blocking background poll for VLC/Chrome/Safari playback state
+        // 2-second non-blocking background poll for VLC/ARY PLUS/Chrome/Safari playback state
         let pollT = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in
             self?.pollPlaybackState()
         }
@@ -693,6 +712,49 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
             return (nil, num, msg)
         }
         return (result, nil, nil)
+    }
+
+    // Runs JXA via Apple's system /usr/bin/osascript binary (required for MediaRemote access on macOS 15.4+)
+    private func runJXA(_ script: String, timeoutSeconds: TimeInterval = 2.0) -> String? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        process.arguments = ["-l", "JavaScript", "-e", script]
+
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        process.standardOutput = outPipe
+        process.standardError = errPipe
+
+        let semaphore = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in
+            semaphore.signal()
+        }
+
+        do {
+            try process.run()
+        } catch {
+            os_log("JXA launch error: %{public}@", log: logger, type: .error, error.localizedDescription)
+            return nil
+        }
+
+        if semaphore.wait(timeout: .now() + timeoutSeconds) == .timedOut {
+            process.terminate()
+            os_log("JXA call timed out after %.1fs", log: logger, type: .info, timeoutSeconds)
+            return nil
+        }
+
+        let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+        if process.terminationStatus != 0 {
+            let errText = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !errText.isEmpty && errText != lastErrorMessage {
+                lastErrorMessage = errText
+                os_log("JXA error (%{public}d): %{public}@", log: logger, type: .info, process.terminationStatus, errText)
+            }
+            return nil
+        }
+
+        return String(data: outData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     // Builds an AppleScript snippet that maps URL variable `u` to `siteName` (or "") for enabled sites
@@ -840,6 +902,108 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         end timeout
         """
         _ = runAppleScript(script)
+    }
+
+    private func checkARYPlusPlaying() -> Bool {
+        let jxa = """
+        (() => {
+            try {
+                ObjC.import("Foundation");
+                const loaded = $.NSBundle.bundleWithPath("/System/Library/PrivateFrameworks/MediaRemote.framework/").load;
+                if (!loaded) return JSON.stringify({ ok: false, err: "load_failed" });
+                const req = $.NSClassFromString("MRNowPlayingRequest");
+                if (!req) return JSON.stringify({ ok: false, err: "no_req" });
+                let bid = "";
+                try {
+                    const path = req.localNowPlayingPlayerPath;
+                    const client = path ? path.client : null;
+                    if (client && client.bundleIdentifier) {
+                        bid = String(ObjC.unwrap(client.bundleIdentifier) || "");
+                    }
+                } catch (_) {}
+                if (bid !== "\(aryPlusBundleID)") {
+                    return JSON.stringify({ ok: true, bid, isPlaying: false });
+                }
+                let rawIsPlaying = null;
+                let rate = null;
+                try {
+                    const v = req.localIsPlaying;
+                    if (typeof v === "boolean") rawIsPlaying = v;
+                    else if (typeof v === "number") rawIsPlaying = v !== 0;
+                } catch (_) {}
+                try {
+                    const item = req.localNowPlayingItem;
+                    const info = item ? item.nowPlayingInfo : null;
+                    if (info) {
+                        const r = info.valueForKey("kMRMediaRemoteNowPlayingInfoPlaybackRate");
+                        if (r !== null && r !== undefined) {
+                            const n = Number(ObjC.unwrap(r));
+                            if (!Number.isNaN(n)) rate = n;
+                        }
+                    }
+                } catch (_) {}
+                let isPlaying = false;
+                if (rawIsPlaying !== null) {
+                    isPlaying = rawIsPlaying;
+                } else if (rate !== null) {
+                    isPlaying = rate > 0;
+                }
+                return JSON.stringify({ ok: true, bid, isPlaying, rawIsPlaying, rate });
+            } catch (e) {
+                return JSON.stringify({ ok: false, err: String(e) });
+            }
+        })();
+        """
+
+        guard let output = runJXA(jxa, timeoutSeconds: 2.0),
+              let data = output.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return false
+        }
+
+        if let ok = obj["ok"] as? Bool, !ok {
+            let errMsg = "ARY PLUS MediaRemote check failed: \(obj["err"] ?? "unknown")"
+            if errMsg != lastErrorMessage {
+                lastErrorMessage = errMsg
+                os_log("%{public}@", log: logger, type: .info, errMsg)
+            }
+            return false
+        }
+
+        return (obj["isPlaying"] as? Bool) ?? false
+    }
+
+    private func pauseARYPlus() {
+        let jxa = """
+        (() => {
+            try {
+                ObjC.import("Foundation");
+                const loaded = $.NSBundle.bundleWithPath("/System/Library/PrivateFrameworks/MediaRemote.framework/").load;
+                if (!loaded) return JSON.stringify({ ok: false, err: "load_failed" });
+                const req = $.NSClassFromString("MRNowPlayingRequest");
+                if (!req) return JSON.stringify({ ok: false, err: "no_req" });
+                let bid = "";
+                try {
+                    const path = req.localNowPlayingPlayerPath;
+                    const client = path ? path.client : null;
+                    if (client && client.bundleIdentifier) {
+                        bid = String(ObjC.unwrap(client.bundleIdentifier) || "");
+                    }
+                } catch (_) {}
+                if (bid !== "\(aryPlusBundleID)") {
+                    return JSON.stringify({ ok: false, err: "not_active", bid });
+                }
+                ObjC.bindFunction("MRMediaRemoteSendCommand", ["bool", ["int", "id"]]);
+                const sent = $.MRMediaRemoteSendCommand(1, $.NSDictionary.dictionary);
+                return JSON.stringify({ ok: true, sent: Boolean(sent), bid });
+            } catch (e) {
+                return JSON.stringify({ ok: false, err: String(e) });
+            }
+        })();
+        """
+        if let output = runJXA(jxa, timeoutSeconds: 2.0) {
+            os_log("ARY PLUS pause result: %{public}@", log: logger, type: .info, output)
+        }
     }
 
     private let jsCheckPlaying = "Array.from(document.querySelectorAll('video')).some(v => !v.paused && !v.ended && v.readyState > 2)"
@@ -1009,12 +1173,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         let running = runningBundleIDs()
         let activeSites = enabledSites()
         let shouldPauseVLC = running.contains("org.videolan.vlc")
+        let shouldPauseARYPlus = monitorARYPlus && running.contains(aryPlusBundleID)
         let shouldPauseChrome = monitorChrome && !activeSites.isEmpty && running.contains("com.google.Chrome")
         let shouldPauseSafari = monitorSafari && !activeSites.isEmpty && running.contains("com.apple.Safari")
 
         mediaQueue.async { [weak self] in
             guard let self = self else { return }
             if shouldPauseVLC { self.pauseVLC() }
+            if shouldPauseARYPlus { self.pauseARYPlus() }
             if shouldPauseChrome { self.pauseChrome(sites: activeSites) }
             if shouldPauseSafari { self.pauseSafari(sites: activeSites) }
         }
@@ -1026,10 +1192,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         let running = runningBundleIDs()
         let activeSites = enabledSites()
         let checkVLC = running.contains("org.videolan.vlc")
+        let checkARYPlus = monitorARYPlus && running.contains(aryPlusBundleID)
         let checkChrome = monitorChrome && !activeSites.isEmpty && running.contains("com.google.Chrome")
         let checkSafari = monitorSafari && !activeSites.isEmpty && running.contains("com.apple.Safari")
 
-        if !checkVLC && !checkChrome && !checkSafari {
+        if !checkVLC && !checkARYPlus && !checkChrome && !checkSafari {
             currentActiveSource = nil
             return
         }
@@ -1044,6 +1211,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
 
             if checkVLC && self.checkVLCPlaying() {
                 source = "VLC"
+            }
+
+            if source == nil && checkARYPlus && self.checkARYPlusPlaying() {
+                source = "ARY PLUS"
             }
 
             if source == nil && checkChrome {
@@ -1113,6 +1284,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     }
 
     // MARK: - Actions
+
+    @objc private func toggleARYPlusMonitoring() {
+        monitorARYPlus.toggle()
+        updateMenuBarTitle(activeSource: currentActiveSource)
+        pollPlaybackState()
+    }
 
     @objc private func toggleChromeMonitoring() {
         monitorChrome.toggle()
